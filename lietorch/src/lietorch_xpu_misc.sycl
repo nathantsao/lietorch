@@ -1,0 +1,57 @@
+#include "lietorch_xpu_common.h"
+
+// ------------------------------------------------------------------ misc
+
+torch::Tensor as_matrix_forward_xpu(int group_id, torch::Tensor X) {
+    check_xpu(X, "X");
+    const int64_t batch = X.size(0);
+    torch::Tensor T4x4;
+    dispatch(group_id, X.scalar_type(), [&](auto tag) {
+        using G = typename decltype(tag)::type;
+        using T = typename decltype(tag)::scalar;
+        T4x4 = torch::zeros({batch, 4, 4}, X.options());
+        const T* Xp = X.data_ptr<T>();
+        T* Mp = T4x4.data_ptr<T>();
+        launch<G, T, kMatFwd>(batch, [=](int64_t i) {
+            G::matrix4x4(M<T, G::N>::load(Xp + i * G::N)).store(Mp + i * 16);
+        });
+    });
+    return T4x4;
+}
+
+torch::Tensor orthogonal_projector_xpu(int group_id, torch::Tensor X) {
+    check_xpu(X, "X");
+    const int64_t batch = X.size(0);
+    torch::Tensor P;
+    dispatch(group_id, X.scalar_type(), [&](auto tag) {
+        using G = typename decltype(tag)::type;
+        using T = typename decltype(tag)::scalar;
+        P = torch::zeros({batch, G::N, G::N}, X.options());
+        const T* Xp = X.data_ptr<T>();
+        T* Pp = P.data_ptr<T>();
+        launch<G, T, kProjFwd>(batch, [=](int64_t i) {
+            G::orth_proj(M<T, G::N>::load(Xp + i * G::N)).store(Pp + i * G::N * G::N);
+        });
+    });
+    return P;
+}
+
+torch::Tensor jleft_forward_xpu(int group_id, torch::Tensor X, torch::Tensor a) {
+    check_xpu(X, "X");
+    check_xpu(a, "a");
+    const int64_t batch = X.size(0);
+    torch::Tensor b = torch::zeros(a.sizes(), a.options());
+    dispatch(group_id, X.scalar_type(), [&](auto tag) {
+        using G = typename decltype(tag)::type;
+        using T = typename decltype(tag)::scalar;
+        const T* Xp = X.data_ptr<T>();
+        const T* ap = a.data_ptr<T>();
+        T* bp = b.data_ptr<T>();
+        launch<G, T, kJleftFwd>(batch, [=](int64_t i) {
+            const auto Jinv = G::left_jacobian_inverse(G::log_map(M<T, G::N>::load(Xp + i * G::N)));
+            (Jinv * M<T, G::K>::load(ap + i * G::K)).store(bp + i * G::K);
+        });
+    });
+    return b;
+}
+

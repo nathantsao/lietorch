@@ -1,0 +1,140 @@
+#include "lietorch_xpu_common.h"
+
+// ------------------------------------------------------------------ binary
+
+torch::Tensor mul_forward_xpu(int group_id, torch::Tensor X, torch::Tensor Y) {
+    check_xpu(X, "X");
+    check_xpu(Y, "Y");
+    const int64_t batch = X.size(0);
+    torch::Tensor Z;
+    dispatch(group_id, X.scalar_type(), [&](auto tag) {
+        using G = typename decltype(tag)::type;
+        using T = typename decltype(tag)::scalar;
+        Z = torch::zeros({batch, G::N}, X.options());
+        const T* Xp = X.data_ptr<T>();
+        const T* Yp = Y.data_ptr<T>();
+        T* Zp = Z.data_ptr<T>();
+        launch<G, T, kMulFwd>(batch, [=](int64_t i) {
+            G::mul(M<T, G::N>::load(Xp + i * G::N), M<T, G::N>::load(Yp + i * G::N)).store(Zp + i * G::N);
+        });
+    });
+    return Z;
+}
+
+std::vector<torch::Tensor> mul_backward_xpu(int group_id, torch::Tensor grad, torch::Tensor X, torch::Tensor Y) {
+    check_xpu(grad, "grad");
+    check_xpu(X, "X");
+    check_xpu(Y, "Y");
+    const int64_t batch = X.size(0);
+    torch::Tensor dX = torch::zeros(X.sizes(), grad.options());
+    torch::Tensor dY = torch::zeros(Y.sizes(), grad.options());
+    dispatch(group_id, X.scalar_type(), [&](auto tag) {
+        using G = typename decltype(tag)::type;
+        using T = typename decltype(tag)::scalar;
+        const T* gp = grad.data_ptr<T>();
+        const T* Xp = X.data_ptr<T>();
+        T* dXp = dX.data_ptr<T>();
+        T* dYp = dY.data_ptr<T>();
+        // Mirrors mul_backward_gpu: dX = dZ and dY = dZ * X.Adj(), first K entries.
+        launch<G, T, kMulBwd>(batch, [=](int64_t i) {
+            const M<T, G::K, 1> dZ = M<T, G::K, 1>::load(gp + i * G::N);
+            const M<T, G::K, G::K> A = G::adj_matrix(M<T, G::N>::load(Xp + i * G::N));
+            dZ.store(dXp + i * G::N);
+            (A.transpose() * dZ).store(dYp + i * G::N);
+        });
+    });
+    return {dX, dY};
+}
+
+torch::Tensor adj_forward_xpu(int group_id, torch::Tensor X, torch::Tensor a) {
+    check_xpu(X, "X");
+    check_xpu(a, "a");
+    const int64_t batch = X.size(0);
+    torch::Tensor b = torch::zeros(a.sizes(), a.options());
+    dispatch(group_id, X.scalar_type(), [&](auto tag) {
+        using G = typename decltype(tag)::type;
+        using T = typename decltype(tag)::scalar;
+        const T* Xp = X.data_ptr<T>();
+        const T* ap = a.data_ptr<T>();
+        T* bp = b.data_ptr<T>();
+        launch<G, T, kAdjFwd>(batch, [=](int64_t i) {
+            const M<T, G::K, G::K> A = G::adj_matrix(M<T, G::N>::load(Xp + i * G::N));
+            (A * M<T, G::K>::load(ap + i * G::K)).store(bp + i * G::K);
+        });
+    });
+    return b;
+}
+
+std::vector<torch::Tensor> adj_backward_xpu(int group_id, torch::Tensor grad, torch::Tensor X, torch::Tensor a) {
+    check_xpu(grad, "grad");
+    check_xpu(X, "X");
+    check_xpu(a, "a");
+    const int64_t batch = X.size(0);
+    torch::Tensor dX = torch::zeros(X.sizes(), grad.options());
+    torch::Tensor da = torch::zeros(a.sizes(), grad.options());
+    dispatch(group_id, X.scalar_type(), [&](auto tag) {
+        using G = typename decltype(tag)::type;
+        using T = typename decltype(tag)::scalar;
+        const T* gp = grad.data_ptr<T>();
+        const T* Xp = X.data_ptr<T>();
+        const T* ap = a.data_ptr<T>();
+        T* dXp = dX.data_ptr<T>();
+        T* dap = da.data_ptr<T>();
+        launch<G, T, kAdjBwd>(batch, [=](int64_t i) {
+            const M<T, G::K, 1> db = M<T, G::K, 1>::load(gp + i * G::K);
+            const M<T, G::K, G::K> A = G::adj_matrix(M<T, G::N>::load(Xp + i * G::N));
+            const M<T, G::K, 1> b = A * M<T, G::K>::load(ap + i * G::K);
+            (A.transpose() * db).store(dap + i * G::K);
+            (-(G::adj_hat(b).transpose() * db)).store(dXp + i * G::N);
+        });
+    });
+    return {dX, da};
+}
+
+torch::Tensor adjT_forward_xpu(int group_id, torch::Tensor X, torch::Tensor a) {
+    check_xpu(X, "X");
+    check_xpu(a, "a");
+    const int64_t batch = X.size(0);
+    torch::Tensor b = torch::zeros(a.sizes(), a.options());
+    dispatch(group_id, X.scalar_type(), [&](auto tag) {
+        using G = typename decltype(tag)::type;
+        using T = typename decltype(tag)::scalar;
+        const T* Xp = X.data_ptr<T>();
+        const T* ap = a.data_ptr<T>();
+        T* bp = b.data_ptr<T>();
+        launch<G, T, kAdjTFwd>(batch, [=](int64_t i) {
+            const M<T, G::K, G::K> A = G::adj_matrix(M<T, G::N>::load(Xp + i * G::N));
+            (A.transpose() * M<T, G::K>::load(ap + i * G::K)).store(bp + i * G::K);
+        });
+    });
+    return b;
+}
+
+std::vector<torch::Tensor> adjT_backward_xpu(int group_id, torch::Tensor grad, torch::Tensor X, torch::Tensor a) {
+    check_xpu(grad, "grad");
+    check_xpu(X, "X");
+    check_xpu(a, "a");
+    const int64_t batch = X.size(0);
+    torch::Tensor dX = torch::zeros(X.sizes(), grad.options());
+    torch::Tensor da = torch::zeros(a.sizes(), grad.options());
+    dispatch(group_id, X.scalar_type(), [&](auto tag) {
+        using G = typename decltype(tag)::type;
+        using T = typename decltype(tag)::scalar;
+        const T* gp = grad.data_ptr<T>();
+        const T* Xp = X.data_ptr<T>();
+        const T* ap = a.data_ptr<T>();
+        T* dXp = dX.data_ptr<T>();
+        T* dap = da.data_ptr<T>();
+        launch<G, T, kAdjTBwd>(batch, [=](int64_t i) {
+            const M<T, G::K, 1> db = M<T, G::K, 1>::load(gp + i * G::K);
+            const M<T, G::K, G::K> A = G::adj_matrix(M<T, G::N>::load(Xp + i * G::N));
+            const M<T, G::K, 1> Adb = A * db;
+            (A * db).store(dap + i * G::K);
+            (-(G::adj_hat(Adb).transpose() * M<T, G::K>::load(ap + i * G::K))).store(dXp + i * G::N);
+        });
+    });
+    return {dX, da};
+}
+
+
+

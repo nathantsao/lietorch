@@ -1,0 +1,25 @@
+#include <torch/extension.h>
+#include "lietorch_xpu.h"
+
+// Same binding names as lietorch.cpp, exported as the XPU module.
+PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+    m.def("expm", &exp_forward_xpu, "exp map forward");
+    m.def("expm_backward", &exp_backward_xpu, "exp map backward");
+    m.def("logm", &log_forward_xpu, "log map forward");
+    m.def("logm_backward", &log_backward_xpu, "log map backward");
+    m.def("inv", &inv_forward_xpu, "inverse operator");
+    m.def("inv_backward", &inv_backward_xpu, "inverse operator backward");
+    m.def("mul", &mul_forward_xpu, "group operator");
+    m.def("mul_backward", &mul_backward_xpu, "group operator backward");
+    m.def("adj", &adj_forward_xpu, "adjoint operator");
+    m.def("adj_backward", &adj_backward_xpu, "adjoint operator backward");
+    m.def("adjT", &adjT_forward_xpu, "transposed adjoint operator");
+    m.def("adjT_backward", &adjT_backward_xpu, "transposed adjoint operator backward");
+    m.def("act", &act_forward_xpu, "action on point");
+    m.def("act_backward", &act_backward_xpu, "action on point backward");
+    m.def("act4", &act4_forward_xpu, "action on homogeneous point");
+    m.def("act4_backward", &act4_backward_xpu, "action on homogeneous point backward");
+    m.def("as_matrix", &as_matrix_forward_xpu, "convert to matrix");
+    m.def("projector", &orthogonal_projector_xpu, "orthogonal projection matrix");
+    m.def("Jinv", &jleft_forward_xpu, "left inverse jacobian operator");
+}
